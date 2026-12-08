@@ -8,6 +8,8 @@ namespace Infocal.Scraper;
 /// Generic scraper for schedules published as images on VK pages.
 /// Downloads each post image and extracts the schedule via DeepSeek Vision
 /// (deepseek-flash), then pushes events to the Calendar API.
+/// Одну игру часто анонсируют несколько постов — они объединяются в одно событие,
+/// а ссылки на все объявления попадают в описание.
 /// Add a new source by extending <see cref="Sources"/>.
 /// </summary>
 public class VkImageScheduleJob : IJob
@@ -31,7 +33,7 @@ public class VkImageScheduleJob : IJob
     private sealed record VkSource(
         string Domain, string Category, string City, string Type, string TypeDescription);
 
-    private sealed record ExistingEvent(string? SourceUrl, DateTime Start);
+    private sealed record ExistingEvent(Guid Id, string? SourceUrl, DateTime Start);
 
     // VK pages that publish their schedule as images
     private static readonly VkSource[] Sources =
@@ -71,6 +73,9 @@ public class VkImageScheduleJob : IJob
                 var cleaned = await DeleteFullyPastGroupsAsync(
                     source.Type, source.Domain, context.CancellationToken);
 
+                // ── Шаг 1: разбор постов через Vision ──
+                var schedules = new List<PostSchedule>();
+
                 foreach (var post in posts)
                 {
                     if (post._bestPhotoUrl is null) continue;
@@ -78,7 +83,6 @@ public class VkImageScheduleJob : IJob
                     // Год на афишах не печатают — считаем его от даты публикации
                     var postDate = DateTimeOffset.FromUnixTimeSeconds(post.DateUnix).LocalDateTime;
 
-                    // Step 1: Ask DeepSeek Vision if this is a schedule
                     var extracted = await _vision.AnalyzeImageAsync(
                         post._bestPhotoUrl, post.Text, context.CancellationToken);
 
@@ -89,87 +93,293 @@ public class VkImageScheduleJob : IJob
                         continue;
                     }
 
-                    var postSourceUrl = $"{sourceUrl}?w=wall{post.OwnerId}_{post.Id}";
+                    var games = new List<PostGame>();
 
-                    // Step 2: Delete old events for this post
-                    try
-                    {
-                        var delUrl = $"/events/by-source?sourceUrl={Uri.EscapeDataString(postSourceUrl)}";
-                        await _apiHttp.DeleteAsync(delUrl, context.CancellationToken);
-                    }
-                    catch { /* ignore */ }
-
-                    // Step 3: Push extracted games
                     foreach (var game in extracted.Games)
                     {
-                        try
+                        if (!TryParseDateTime(game.Date, game.Time, postDate, out var start))
                         {
-                            if (!TryParseDateTime(game.Date, game.Time, postDate, out var start))
-                            {
-                                _logger.LogWarning("   ⚠️ Невалидная дата: {Date} {Time}", game.Date, game.Time);
-                                failed++;
-                                continue;
-                            }
-
-                            var title = string.IsNullOrWhiteSpace(game.Title)
-                                ? source.TypeDescription
-                                : game.Title;
-
-                            if (start < DateTime.Today)
-                            {
-                                skipped++;
-                                _logger.LogDebug("   ⏭️ Прошедшая игра пропущена: {Date:dd.MM.yyyy HH:mm} {Title}",
-                                    start, title);
-                                continue;
-                            }
-
-                            var payload = new
-                            {
-                                summary = title,
-                                description = game.Venue ?? "",
-                                address = game.Address ?? "",
-                                city = string.IsNullOrWhiteSpace(extracted.City) ? source.City : extracted.City,
-                                type = source.Type,
-                                typeDescription = source.TypeDescription,
-                                start = start,
-                                end = start.AddHours(2),
-                                category = source.Category,
-                                sourceUrl = postSourceUrl,
-                                isAllDay = false
-                            };
-
-                            var json = JsonSerializer.Serialize(payload, JsonOpts);
-                            var content = new StringContent(json, Encoding.UTF8, "application/json");
-                            var resp = await _apiHttp.PostAsync("/events", content, context.CancellationToken);
-
-                            if (resp.IsSuccessStatusCode)
-                            {
-                                pushed++;
-                                _logger.LogInformation("   ✅ {Date:dd.MM HH:mm} {Title}", start, title);
-                            }
-                            else
-                            {
-                                failed++;
-                                var body = await resp.Content.ReadAsStringAsync(context.CancellationToken);
-                                _logger.LogWarning("   ❌ {Date:dd.MM HH:mm} HTTP {Status}: {Body}",
-                                    start, (int)resp.StatusCode, body);
-                            }
+                            _logger.LogWarning("   ⚠️ Невалидная дата: {Date} {Time}", game.Date, game.Time);
+                            failed++;
+                            continue;
                         }
-                        catch (Exception ex)
+
+                        var title = string.IsNullOrWhiteSpace(game.Title)
+                            ? source.TypeDescription
+                            : game.Title;
+
+                        if (start < DateTime.Today)
+                        {
+                            skipped++;
+                            _logger.LogDebug("   ⏭️ Прошедшая игра пропущена: {Date:dd.MM.yyyy HH:mm} {Title}",
+                                start, title);
+                            continue;
+                        }
+
+                        games.Add(new PostGame(
+                            start, title, game.Venue, game.Address,
+                            string.IsNullOrWhiteSpace(extracted.City) ? source.City : extracted.City));
+                    }
+
+                    if (games.Count == 0)
+                        continue;
+
+                    schedules.Add(new PostSchedule(
+                        $"{sourceUrl}?w=wall{post.OwnerId}_{post.Id}", postDate, games));
+                }
+
+                // ── Шаг 2: объединение постов ──
+                // Напоминание, анонс регистрации и афиша месяца — про одну игру.
+                // Сводим их в одно событие: данные с разных афиш, ссылки — в описании.
+                var mergedGames = VkScheduleDedup.Merge(schedules);
+                var announcedTwice = mergedGames.Sum(g => g.Sources.Count - 1);
+
+                // ── Шаг 3: публикация объединённых игр ──
+                // Upsert идёт по паре (sourceUrl, start), поэтому дубликаты не появляются
+                foreach (var game in mergedGames)
+                {
+                    try
+                    {
+                        var payload = new
+                        {
+                            summary = game.Title,
+                            description = BuildDescription(game),
+                            address = game.Address ?? "",
+                            city = game.City,
+                            type = source.Type,
+                            typeDescription = source.TypeDescription,
+                            start = game.Start,
+                            end = game.Start.AddHours(2),
+                            category = source.Category,
+                            sourceUrl = game.SourceUrl,
+                            isAllDay = false
+                        };
+
+                        var json = JsonSerializer.Serialize(payload, JsonOpts);
+                        using var content = new StringContent(json, Encoding.UTF8, "application/json");
+                        using var resp = await _apiHttp.PostAsync("/events", content, context.CancellationToken);
+
+                        if (resp.IsSuccessStatusCode)
+                        {
+                            pushed++;
+                            _logger.LogInformation("   ✅ {Date:dd.MM HH:mm} {Title}{Merged}",
+                                game.Start, game.Title,
+                                game.Sources.Count > 1 ? $" (объединено анонсов: {game.Sources.Count})" : "");
+                        }
+                        else
                         {
                             failed++;
-                            _logger.LogWarning(ex, "   ⚡ Ошибка отправки события");
+                            var body = await resp.Content.ReadAsStringAsync(context.CancellationToken);
+                            _logger.LogWarning("   ❌ {Date:dd.MM HH:mm} HTTP {Status}: {Body}",
+                                game.Start, (int)resp.StatusCode, body);
                         }
+                    }
+                    catch (Exception ex)
+                    {
+                        failed++;
+                        _logger.LogWarning(ex, "   ⚡ Ошибка отправки события");
                     }
                 }
 
-                _logger.LogInformation("🎉 VK {Domain}: {Pushed} отправлено, {Failed} ошибок, {Skipped} пропущено, {Cleaned} устаревших удалено",
-                    source.Domain, pushed, failed, skipped, cleaned);
+                // ── Шаг 4: уборка лишнего и устаревшего ──
+                // Дубли могли остаться с прошлых запусков или от постов, которые Vision сейчас не разбирает;
+                // перенесённые и отменённые игры тоже надо убрать.
+                var removed = await CleanupPublishedEventsAsync(
+                    source.Type, mergedGames, schedules, context.CancellationToken);
+
+                _logger.LogInformation(
+                    "🎉 VK {Domain}: {Pushed} отправлено, {Failed} ошибок, {Skipped} пропущено, {Merged} анонсов объединено, {Removed} событий убрано, {Cleaned} устаревших групп убрано",
+                    source.Domain, pushed, failed, skipped, announcedTwice, removed, cleaned);
             }
             catch (Exception ex)
             {
                 _logger.LogError(ex, "Ошибка обработки VK {Domain}", source.Domain);
             }
+        }
+    }
+
+    // ── Описание объединённого события ──
+
+    /// <summary>
+    /// Площадка плюс ссылки на остальные посты с этой же игрой. Ссылка основного поста
+    /// не дублируется: Calendar сам добавляет SourceUrl в описание при выгрузке в .ics.
+    /// </summary>
+    private static string BuildDescription(MergedGame game)
+    {
+        var lines = new List<string>();
+
+        if (!string.IsNullOrWhiteSpace(game.Venue))
+            lines.Add(game.Venue);
+
+        var otherAnnouncements = game.Sources
+            .Where(url => !string.Equals(url, game.SourceUrl, StringComparison.Ordinal))
+            .ToList();
+
+        if (otherAnnouncements.Count > 0)
+        {
+            lines.Add("Игра анонсирована также:");
+            lines.AddRange(otherAnnouncements);
+        }
+
+        return string.Join("\n", lines);
+    }
+
+    // ── Уборка опубликованных событий ──
+
+    /// <summary>
+    /// Удаляет уже лежащие в Calendar события, которых больше нет в объединённом расписании:
+    /// дубли одной игры из разных постов, перенесённые и убранные из афиши игры.
+    /// Сбой уборки не блокирует публикацию.
+    /// </summary>
+    private async Task<int> CleanupPublishedEventsAsync(
+        string type,
+        List<MergedGame> games,
+        List<PostSchedule> schedules,
+        CancellationToken ct)
+    {
+        var removed = 0;
+
+        var existing = await LoadExistingEventsAsync(type, ct);
+        if (existing is null)
+        {
+            _logger.LogWarning("VK {Type}: не удалось прочитать события для уборки", type);
+            return removed;
+        }
+
+        var owners = games.ToDictionary(g => g.Start, g => g.SourceUrl);
+        var analyzed = schedules.Select(s => s.SourceUrl).ToHashSet(StringComparer.Ordinal);
+
+        foreach (var group in existing.GroupBy(e => e.Start))
+        {
+            List<ExistingEvent> stale;
+
+            if (owners.TryGetValue(group.Key, out var owner))
+            {
+                // Дубли одной игры из разных постов: остаётся владелец объединённого события
+                stale = group
+                    .Where(e => !string.Equals(e.SourceUrl, owner, StringComparison.Ordinal))
+                    .ToList();
+            }
+            else if (group.Count() > 1)
+            {
+                // Объединённого анонса нет (посты уже не разбираются) — схлопываем до самого свежего
+                var keeper = group.OrderByDescending(e => VkScheduleDedup.PostIdFromSourceUrl(e.SourceUrl)).First();
+                stale = group.Where(e => e != keeper).ToList();
+            }
+            else
+            {
+                // Пост перечитан, а игры в нём больше нет — событие устарело
+                var single = group.Single();
+                stale = analyzed.Contains(single.SourceUrl ?? "") ? [single] : [];
+            }
+
+            foreach (var ev in stale)
+            {
+                try
+                {
+                    // Удаляем по одному событию: у поста могут быть и другие, не дублирующиеся игры
+                    using var del = await _apiHttp.DeleteAsync($"/events/{ev.Id}", ct);
+
+                    if (del.IsSuccessStatusCode)
+                    {
+                        removed++;
+                        _logger.LogInformation("   🧹 Убрано {Date:dd.MM HH:mm} {SourceUrl}",
+                            ev.Start, ev.SourceUrl);
+                    }
+                    else
+                    {
+                        _logger.LogWarning("   ⚠️ Удаление {SourceUrl} — HTTP {Status}",
+                            ev.SourceUrl, (int)del.StatusCode);
+                    }
+                }
+                catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or IOException)
+                {
+                    _logger.LogWarning(ex, "   ⚡ Не удалось удалить событие {SourceUrl}", ev.SourceUrl);
+                }
+            }
+        }
+
+        return removed;
+    }
+
+    /// <summary>
+    /// Разовая уборка: удаляет группы событий (по одному sourceUrl),
+    /// у которых все начала раньше сегодняшнего дня. Сбой уборки не блокирует публикацию.
+    /// Возвращает число удалённых групп.
+    /// </summary>
+    private async Task<int> DeleteFullyPastGroupsAsync(string type, string domainPrefix, CancellationToken ct)
+    {
+        var cleaned = 0;
+
+        try
+        {
+            var existing = await LoadExistingEventsAsync(type, ct);
+            if (existing is null)
+            {
+                _logger.LogWarning("VK {Domain}: не удалось прочитать события типа {Type}",
+                    domainPrefix, type);
+                return cleaned;
+            }
+
+            var prefix = $"https://vk.com/{domainPrefix}";
+            var today = DateTime.Today;
+
+            var pastGroups = existing
+                .Where(e => e.SourceUrl?.StartsWith(prefix, StringComparison.Ordinal) == true)
+                .GroupBy(e => e.SourceUrl!, StringComparer.Ordinal)
+                .Where(g => g.All(e => e.Start < today))
+                .Select(g => g.Key);
+
+            foreach (var url in pastGroups)
+            {
+                try
+                {
+                    using var del = await _apiHttp.DeleteAsync(
+                        $"/events/by-source?sourceUrl={Uri.EscapeDataString(url)}", ct);
+
+                    if (del.IsSuccessStatusCode)
+                    {
+                        cleaned++;
+                        _logger.LogInformation("   🧹 Удалена прошедшая группа: {SourceUrl}", url);
+                    }
+                    else
+                    {
+                        _logger.LogWarning("   ⚠️ Удаление {SourceUrl} — HTTP {Status}", url, (int)del.StatusCode);
+                    }
+                }
+                catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or IOException)
+                {
+                    _logger.LogWarning(ex, "   ⚡ Не удалось удалить группу {SourceUrl}", url);
+                }
+            }
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or IOException or JsonException)
+        {
+            _logger.LogWarning(ex, "VK {Domain}: уборка прошедших событий прервана", domainPrefix);
+        }
+
+        return cleaned;
+    }
+
+    /// <summary>События типа из Calendar. null — прочитать не удалось.</summary>
+    private async Task<List<ExistingEvent>?> LoadExistingEventsAsync(string type, CancellationToken ct)
+    {
+        try
+        {
+            using var resp = await _apiHttp.GetAsync($"/events?type={Uri.EscapeDataString(type)}", ct);
+            if (!resp.IsSuccessStatusCode)
+            {
+                _logger.LogWarning("VK {Type}: чтение событий — HTTP {Status}", type, (int)resp.StatusCode);
+                return null;
+            }
+
+            var body = await resp.Content.ReadAsStringAsync(ct);
+            return JsonSerializer.Deserialize<List<ExistingEvent>>(body, ReadOpts) ?? [];
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or IOException or JsonException)
+        {
+            _logger.LogWarning(ex, "VK {Type}: не удалось прочитать события", type);
+            return null;
         }
     }
 
@@ -211,70 +421,5 @@ public class VkImageScheduleJob : IJob
         }
 
         return true;
-    }
-
-    // ── Уборка прошедших событий ──
-
-    /// <summary>
-    /// Разовая уборка: удаляет группы событий (по одному sourceUrl),
-    /// у которых все начала раньше сегодняшнего дня. Сбой уборки не блокирует публикацию.
-    /// Возвращает число удалённых групп.
-    /// </summary>
-    private async Task<int> DeleteFullyPastGroupsAsync(string type, string domainPrefix, CancellationToken ct)
-    {
-        var cleaned = 0;
-
-        try
-        {
-            using var resp = await _apiHttp.GetAsync($"/events?type={Uri.EscapeDataString(type)}", ct);
-            if (!resp.IsSuccessStatusCode)
-            {
-                _logger.LogWarning("VK {Domain}: не удалось прочитать события типа {Type} — HTTP {Status}",
-                    domainPrefix, type, (int)resp.StatusCode);
-                return cleaned;
-            }
-
-            var body = await resp.Content.ReadAsStringAsync(ct);
-            var existing = JsonSerializer.Deserialize<List<ExistingEvent>>(body, ReadOpts);
-            if (existing is null) return cleaned;
-
-            var prefix = $"https://vk.com/{domainPrefix}";
-            var today = DateTime.Today;
-
-            var pastGroups = existing
-                .Where(e => e.SourceUrl?.StartsWith(prefix, StringComparison.Ordinal) == true)
-                .GroupBy(e => e.SourceUrl!, StringComparer.Ordinal)
-                .Where(g => g.All(e => e.Start < today))
-                .Select(g => g.Key);
-
-            foreach (var url in pastGroups)
-            {
-                try
-                {
-                    using var del = await _apiHttp.DeleteAsync(
-                        $"/events/by-source?sourceUrl={Uri.EscapeDataString(url)}", ct);
-
-                    if (del.IsSuccessStatusCode)
-                    {
-                        cleaned++;
-                        _logger.LogInformation("   🧹 Удалена прошедшая группа: {SourceUrl}", url);
-                    }
-                    else
-                    {
-                        _logger.LogWarning("   ⚠️ Удаление {SourceUrl} — HTTP {Status}", url, (int)del.StatusCode);
-                    }
-                }
-                catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or IOException)
-                {
-                    _logger.LogWarning(ex, "   ⚡ Не удалось удалить группу {SourceUrl}", url);
-                }
-            }
-        }
-        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or IOException or JsonException)
-        {
-            _logger.LogWarning(ex, "VK {Domain}: уборка прошедших событий прервана", domainPrefix);
-        }
-
-        return cleaned;
     }
 }
