@@ -4,15 +4,27 @@ services:
       context: .
       dockerfile: src/Infocal.Calendar/Dockerfile
     container_name: infocal-calendar
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:80/health || exit 1"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 15s
 
   scraper:
     build:
       context: .
       dockerfile: src/Infocal.Scraper/Dockerfile
     container_name: infocal-scraper
+    depends_on:
+      calendar:
+        condition: service_healthy
 
   admin:
     build:
       context: .
       dockerfile: src/Infocal.Admin/Dockerfile
     container_name: infocal-admin
+    depends_on:
+      calendar:
+        condition: service_healthy
