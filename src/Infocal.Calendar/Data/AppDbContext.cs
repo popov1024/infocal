@@ -18,8 +18,9 @@ public class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(op
             e.HasIndex(x => x.Category);
             e.HasIndex(x => x.City);
             e.HasIndex(x => new { x.City, x.Category });
+            e.HasIndex(x => x.Type);
             e.HasIndex(x => x.SourceUrl);
-            e.HasIndex(x => new { x.SourceUrl, x.Start });
+            e.HasIndex(x => new { x.SourceUrl, x.Start }).IsUnique();
         });
 
         modelBuilder.Entity<CategoryEntity>(e =>
