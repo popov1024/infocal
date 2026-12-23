@@ -3,10 +3,12 @@ FROM mcr.microsoft.com/dotnet/sdk:11.0 AS build
 WORKDIR /src
 
 # Restore
+COPY src/Infocal.Contracts/Infocal.Contracts.csproj src/Infocal.Contracts/
 COPY src/Infocal.Calendar/Infocal.Calendar.csproj src/Infocal.Calendar/
 RUN dotnet restore src/Infocal.Calendar/Infocal.Calendar.csproj
 
 # Publish
+COPY src/Infocal.Contracts/ src/Infocal.Contracts/
 COPY src/Infocal.Calendar/ src/Infocal.Calendar/
 RUN dotnet publish src/Infocal.Calendar/Infocal.Calendar.csproj -c Release -o /app
 
