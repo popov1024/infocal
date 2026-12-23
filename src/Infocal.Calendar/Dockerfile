@@ -16,6 +16,11 @@ RUN dotnet publish src/Infocal.Calendar/Infocal.Calendar.csproj -c Release -o /a
 FROM mcr.microsoft.com/dotnet/aspnet:11.0
 WORKDIR /app
 
+# curl нужен для HEALTHCHECK/healthcheck в compose
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends curl \
+    && rm -rf /var/lib/apt/lists/*
+
 # Persist SQLite database
 VOLUME /app/data
 

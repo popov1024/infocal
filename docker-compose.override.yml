@@ -10,6 +10,12 @@ services:
     environment:
       - ASPNETCORE_ENVIRONMENT=Production
       - TZ=Europe/Minsk
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:80/health || exit 1"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 15s
 
   scraper:
     env_file:
@@ -22,7 +28,8 @@ services:
       - CalendarApi__BaseUrl=http://calendar
       - TZ=Europe/Minsk
     depends_on:
-      - calendar
+      calendar:
+        condition: service_healthy
 
   admin:
     env_file:
@@ -35,7 +42,8 @@ services:
       - CalendarApi__BaseUrl=http://calendar
       - TZ=Europe/Minsk
     depends_on:
-      - calendar
+      calendar:
+        condition: service_healthy
 
 volumes:
   calendar-data:
