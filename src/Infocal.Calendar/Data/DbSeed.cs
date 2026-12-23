@@ -29,9 +29,10 @@ public static class DbSeed
         ("umapark", "УмаПарк", "quiz")
     ];
 
-    public static async Task InitializeAsync(AppDbContext db)
+    public static async Task InitializeAsync(AppDbContext db, ILogger logger, CancellationToken ct = default)
     {
-        await db.Database.EnsureCreatedAsync();
+        await db.Database.EnsureCreatedAsync(ct);
+        await DbSchema.UpgradeAsync(db, logger, ct);
 
         // ── Seed reference tables: check each slug individually ──
 

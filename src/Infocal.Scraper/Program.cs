@@ -1,9 +1,19 @@
 ﻿// ── Гейт выборочного запуска джобов: ScrapeSchedule:OnlyJobs (пусто = все джобы) ──
-// Значение читается в ConfigureServices, используется и при регистрации джобов, и при стартовом триггере
+// Значение читается в ConfigureServices и используется при регистрации джобов и стартовом триггере
 string[] onlyJobs = [];
 
 bool JobEnabled(string key) =>
     onlyJobs.Length == 0 || onlyJobs.Contains(key, StringComparer.OrdinalIgnoreCase);
+
+string[] allJobKeys =
+[
+    "GomelMassSkatingJob",
+    "WowQuizJob",
+    "SmuziQuizJob",
+    "UmaparkQuizJob",
+    "MozgoBoynyaJob",
+    "VkImageScheduleJob"
+];
 
 var host = Host.CreateDefaultBuilder(args)
     .ConfigureServices((ctx, services) =>
@@ -14,11 +24,17 @@ var host = Host.CreateDefaultBuilder(args)
             .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
 
         // ── HTTP clients ──
-        services.AddHttpClient("CalendarApi", client =>
+        services.AddHttpClient<CalendarApiClient>(client =>
         {
             client.BaseAddress = new Uri(cfg["CalendarApi:BaseUrl"] ?? "http://localhost:5223");
             client.DefaultRequestHeaders.Add("X-Api-Key", cfg["INFOCAL_API_KEY"] ?? "dev-key-change-me");
             client.Timeout = TimeSpan.FromSeconds(30);
+        });
+
+        services.AddHttpClient("VkImages", client =>
+        {
+            client.DefaultRequestHeaders.UserAgent.ParseAdd("Infocal.Scraper/1.0");
+            client.Timeout = TimeSpan.FromSeconds(15);
         });
 
         services.AddHttpClient<GomelMassSkatingScraperService>(client =>
@@ -64,12 +80,30 @@ var host = Host.CreateDefaultBuilder(args)
             client.Timeout = TimeSpan.FromSeconds(30);
         });
 
+        // ── Синхронизация с Calendar ──
+        services.AddTransient<ScheduleSync>();
+        services.AddTransient<VkImageScheduleSyncService>();
+
         // ── Quartz ──
         var aggressiveCron = cfg["ScrapeSchedule:AggressiveCron"] ?? "0 */30 * ? * SAT,SUN,MON";
         var lazyCron = cfg["ScrapeSchedule:LazyCron"] ?? "0 0 10 ? * TUE,WED,THU,FRI";
+        var dailyCron = cfg["ScrapeSchedule:DailyCron"] ?? "0 0 9 * * ?";
 
         services.AddQuartz(q =>
         {
+            void AddDailyJob<TJob>(string name, string description) where TJob : class, IJob
+            {
+                if (!JobEnabled(name)) return;
+
+                var key = new JobKey(name);
+                q.AddJob<TJob>(opts => opts.WithIdentity(key));
+                q.AddTrigger(opts => opts
+                    .ForJob(key)
+                    .WithIdentity($"{name}Trigger")
+                    .WithCronSchedule(dailyCron)
+                    .WithDescription(description));
+            }
+
             // ── Gomel Mass Skating ──
             if (JobEnabled("GomelMassSkatingJob"))
             {
@@ -89,70 +123,11 @@ var host = Host.CreateDefaultBuilder(args)
                     .WithDescription("Вт–Пт: раз в день — проверка на случай изменений"));
             }
 
-            // ── WowQuiz ──
-            if (JobEnabled("WowQuizJob"))
-            {
-                var quizKey = new JobKey("WowQuizJob");
-                q.AddJob<WowQuizJob>(opts => opts.WithIdentity(quizKey));
-
-                q.AddTrigger(opts => opts
-                    .ForJob(quizKey)
-                    .WithIdentity("WowQuizDailyTrigger")
-                    .WithCronSchedule("0 0 9 * * ?")
-                    .WithDescription("Ежедневно в 9:00 — проверка расписания квизов"));
-            }
-
-            // ── Смузи ──
-            if (JobEnabled("SmuziQuizJob"))
-            {
-                var smuziKey = new JobKey("SmuziQuizJob");
-                q.AddJob<SmuziQuizJob>(opts => opts.WithIdentity(smuziKey));
-
-                q.AddTrigger(opts => opts
-                    .ForJob(smuziKey)
-                    .WithIdentity("SmuziQuizDailyTrigger")
-                    .WithCronSchedule("0 0 9 * * ?")
-                    .WithDescription("Ежедневно в 9:00 — проверка расписания квизов Смузи"));
-            }
-
-            // ── УмаПарк ──
-            if (JobEnabled("UmaparkQuizJob"))
-            {
-                var umaparkKey = new JobKey("UmaparkQuizJob");
-                q.AddJob<UmaparkQuizJob>(opts => opts.WithIdentity(umaparkKey));
-
-                q.AddTrigger(opts => opts
-                    .ForJob(umaparkKey)
-                    .WithIdentity("UmaparkQuizDailyTrigger")
-                    .WithCronSchedule("0 0 9 * * ?")
-                    .WithDescription("Ежедневно в 9:00 — проверка расписания квизов УмаПарк"));
-            }
-
-            // ── MozgoBoynya ──
-            if (JobEnabled("MozgoBoynyaJob"))
-            {
-                var mzgbKey = new JobKey("MozgoBoynyaJob");
-                q.AddJob<MozgoBoynyaJob>(opts => opts.WithIdentity(mzgbKey));
-
-                q.AddTrigger(opts => opts
-                    .ForJob(mzgbKey)
-                    .WithIdentity("MozgoBoynyaDailyTrigger")
-                    .WithCronSchedule("0 0 9 * * ?")
-                    .WithDescription("Ежедневно в 9:00 — проверка расписания Мозгобойни"));
-            }
-
-            // ── VK image-based schedules parsed via DeepSeek Vision ──
-            if (JobEnabled("VkImageScheduleJob"))
-            {
-                var vkScheduleKey = new JobKey("VkImageScheduleJob");
-                q.AddJob<VkImageScheduleJob>(opts => opts.WithIdentity(vkScheduleKey));
-
-                q.AddTrigger(opts => opts
-                    .ForJob(vkScheduleKey)
-                    .WithIdentity("VkImageScheduleTrigger")
-                    .WithCronSchedule("0 0 9 * * ?")
-                    .WithDescription("Ежедневно в 9:00 — сканирование VK-расписаний через DeepSeek"));
-            }
+            AddDailyJob<WowQuizJob>("WowQuizJob", "Ежедневно в 9:00 — проверка расписания квизов");
+            AddDailyJob<SmuziQuizJob>("SmuziQuizJob", "Ежедневно в 9:00 — проверка расписания квизов Смузи");
+            AddDailyJob<UmaparkQuizJob>("UmaparkQuizJob", "Ежедневно в 9:00 — проверка расписания квизов УмаПарк");
+            AddDailyJob<MozgoBoynyaJob>("MozgoBoynyaJob", "Ежедневно в 9:00 — проверка расписания Мозгобойни");
+            AddDailyJob<VkImageScheduleJob>("VkImageScheduleJob", "Ежедневно в 9:00 — сканирование VK-расписаний через DeepSeek");
         });
 
         services.AddQuartzHostedService(opts =>
@@ -173,17 +148,7 @@ logger.LogInformation("   💤 Обычный режим:     {Cron}", config["S
 // ── Первый запуск сразу при старте ──
 var schedulerFactory = host.Services.GetRequiredService<ISchedulerFactory>();
 var scheduler = await schedulerFactory.GetScheduler();
-if (JobEnabled("GomelMassSkatingJob"))
-    await scheduler.TriggerJob(new JobKey("GomelMassSkatingJob"));
-if (JobEnabled("WowQuizJob"))
-    await scheduler.TriggerJob(new JobKey("WowQuizJob"));
-if (JobEnabled("SmuziQuizJob"))
-    await scheduler.TriggerJob(new JobKey("SmuziQuizJob"));
-if (JobEnabled("MozgoBoynyaJob"))
-    await scheduler.TriggerJob(new JobKey("MozgoBoynyaJob"));
-if (JobEnabled("UmaparkQuizJob"))
-    await scheduler.TriggerJob(new JobKey("UmaparkQuizJob"));
-if (JobEnabled("VkImageScheduleJob"))
-    await scheduler.TriggerJob(new JobKey("VkImageScheduleJob"));
+foreach (var jobKey in allJobKeys.Where(JobEnabled))
+    await scheduler.TriggerJob(new JobKey(jobKey));
 
 await host.RunAsync();

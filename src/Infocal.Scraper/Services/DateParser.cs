@@ -1,38 +1,14 @@
-﻿namespace Infocal.Scraper.Services;
+﻿// ── Единое правило времени для всех источников ──
+// Все расписания публикуются в местном времени площадки без смещения (Минск, UTC+3),
+// поэтому даты создаются как DateTimeKind.Unspecified и не конвертируются в UTC.
+
+namespace Infocal.Scraper.Services;
 
 /// <summary>
-/// Parses Russian date strings from the Gomel hockey website.
+/// Parses Russian date strings from the scraped sources.
 /// </summary>
 public static class DateParser
 {
-    private static readonly Dictionary<string, int> RussianMonths = new(StringComparer.OrdinalIgnoreCase)
-    {
-        ["января"] = 1,
-        ["январь"] = 1,
-        ["февраля"] = 2,
-        ["февраль"] = 2,
-        ["марта"] = 3,
-        ["март"] = 3,
-        ["апреля"] = 4,
-        ["апрель"] = 4,
-        ["мая"] = 5,
-        ["май"] = 5,
-        ["июня"] = 6,
-        ["июнь"] = 6,
-        ["июля"] = 7,
-        ["июль"] = 7,
-        ["августа"] = 8,
-        ["август"] = 8,
-        ["сентября"] = 9,
-        ["сентябрь"] = 9,
-        ["октября"] = 10,
-        ["октябрь"] = 10,
-        ["ноября"] = 11,
-        ["ноябрь"] = 11,
-        ["декабря"] = 12,
-        ["декабрь"] = 12,
-    };
-
     /// <summary>
     /// Разбирает название месяца по первым трём буквам: «ноября», «ноя», «Ноябрь».
     /// </summary>
@@ -61,6 +37,25 @@ public static class DateParser
     }
 
     /// <summary>
+    /// Год для даты без года относительно опорной даты: месяц ещё не наступил
+    /// на момент публикации — значит речь про следующий год.
+    /// </summary>
+    public static int InferYear(int month, DateTime reference)
+        => month < reference.Month ? reference.Year + 1 : reference.Year;
+
+    /// <summary>
+    /// Год для монотонно возрастающего списка дат без года: если месяц пошёл назад,
+    /// список перешёл на следующий год.
+    /// </summary>
+    public static int AdvanceYear(int month, ref int previousMonth, ref int year)
+    {
+        if (month < previousMonth)
+            year++;
+        previousMonth = month;
+        return year;
+    }
+
+    /// <summary>
     /// Parse a full date like "29 июня 2026" → DateTime
     /// </summary>
     public static DateTime? ParseFullDate(ReadOnlySpan<char> text)
@@ -71,13 +66,14 @@ public static class DateParser
         if (parts.Length < 2) return null;
 
         if (!int.TryParse(parts[0], out var day)) return null;
-        if (!RussianMonths.TryGetValue(parts[1], out var month)) return null;
+        var month = MonthFromName(parts[1]);
+        if (month is null) return null;
 
         int year = DateTime.UtcNow.Year; // default to current year
         if (parts.Length >= 3 && int.TryParse(parts[2], out var parsedYear))
             year = parsedYear;
 
-        try { return new DateTime(year, month, day, 0, 0, 0, DateTimeKind.Utc); }
+        try { return new DateTime(year, month.Value, day, 0, 0, 0, DateTimeKind.Unspecified); }
         catch { return null; }
     }
 
@@ -105,7 +101,7 @@ public static class DateParser
         var leftParts = leftPart.Split(' ', StringSplitOptions.RemoveEmptyEntries);
         if (leftParts.Length < 2
             || !int.TryParse(leftParts[0], out var day)
-            || !RussianMonths.TryGetValue(leftParts[1], out var month))
+            || MonthFromName(leftParts[1]) is not { } month)
         {
             return [];
         }

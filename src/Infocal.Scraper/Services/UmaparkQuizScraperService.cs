@@ -169,9 +169,7 @@ public class UmaparkQuizScraperService(
             return false;
 
         // Месяц игры ещё не наступил на момент поста — значит речь про следующий год
-        var year = postDate.Year;
-        if (month.Value < postDate.Month)
-            year++;
+        var year = DateParser.InferYear(month.Value, postDate);
 
         try
         {

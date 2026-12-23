@@ -1,4 +1,5 @@
 ﻿using Infocal.Calendar.Models;
+using Infocal.Contracts;
 
 namespace Infocal.Calendar.Data;
 
@@ -15,66 +16,30 @@ public class EventStore(AppDbContext db)
         string[]? categories = null, string[]? cities = null, string[]? types = null,
         DateTime? from = null, CancellationToken ct = default)
     {
-        var query = db.Events.AsNoTracking().OrderBy(e => e.Start);
+        IQueryable<EventItem> query = db.Events.AsNoTracking();
 
         if (from is not null)
-            query = (IOrderedQueryable<EventItem>)query.Where(e => e.Start >= from);
+            query = query.Where(e => e.Start >= from);
 
         if (categories is { Length: > 0 })
         {
-            var slugs = await ResolveCategorySlugsAsync(categories, ct);
-            switch (slugs.Count)
-            {
-                case 1:
-                    {
-                        var slug = slugs[0];
-                        query = (IOrderedQueryable<EventItem>)query.Where(e => e.Category == slug);
-                        break;
-                    }
-                case > 1:
-                    query = (IOrderedQueryable<EventItem>)query.Where(e => slugs.Contains(e.Category));
-                    break;
-            }
+            var slugs = await ResolveSlugsAsync(db.Categories, categories, ct);
+            query = query.Where(e => slugs.Contains(e.Category));
         }
 
         if (cities is { Length: > 0 })
         {
-            var citySlugs = await ResolveCitySlugsAsync(cities, ct);
-            switch (citySlugs.Count)
-            {
-                case 1:
-                    {
-                        var slug = citySlugs[0];
-                        query = (IOrderedQueryable<EventItem>)query.Where(e => e.City == slug);
-                        break;
-                    }
-                case > 1:
-                    query = (IOrderedQueryable<EventItem>)query.Where(e => citySlugs.Contains(e.City));
-                    break;
-            }
+            var slugs = await ResolveSlugsAsync(db.Cities, cities, ct);
+            query = query.Where(e => slugs.Contains(e.City));
         }
 
-        if (types is not { Length: > 0 })
+        if (types is { Length: > 0 })
         {
-            return await query.ToListAsync(ct);
+            var slugs = await ResolveSlugsAsync(db.Types, types, ct);
+            query = query.Where(e => slugs.Contains(e.Type));
         }
 
-        var typeSlugs = await ResolveTypeSlugsAsync(types, ct);
-        switch (typeSlugs.Count)
-        {
-            case 1:
-                {
-                    var slug = typeSlugs[0];
-                    query = (IOrderedQueryable<EventItem>)query.Where(e => e.Type == slug);
-                    break;
-                }
-            case > 1:
-                query = (IOrderedQueryable<EventItem>)query.Where(e => typeSlugs.Contains(e.Type));
-                break;
-        }
-
-
-        return await query.ToListAsync(ct);
+        return await query.OrderBy(e => e.Start).ToListAsync(ct);
     }
 
     public async Task<EventItem?> GetByIdAsync(Guid id, CancellationToken ct = default)
@@ -93,29 +58,7 @@ public class EventStore(AppDbContext db)
 
     public async Task<EventItem> UpsertAsync(EventItem e, CancellationToken ct = default)
     {
-        // Resolve category slug from slug or name
-        if (!string.IsNullOrWhiteSpace(e.Category))
-        {
-            var resolved = await ResolveCategorySlugAsync(e.Category, ct);
-            e.Category = resolved;
-            e.CategoryDescription = await GetCategoryNameAsync(resolved, ct);
-        }
-
-        // Resolve city slug from slug or name
-        if (!string.IsNullOrWhiteSpace(e.City))
-        {
-            var resolved = await ResolveCitySlugAsync(e.City, ct);
-            e.City = resolved;
-            e.CityDescription = await GetCityNameAsync(resolved, ct);
-        }
-
-        // Resolve type slug from slug or name
-        if (!string.IsNullOrWhiteSpace(e.Type))
-        {
-            var resolved = await ResolveTypeSlugAsync(e.Type, ct);
-            e.Type = resolved;
-            e.TypeDescription = await GetTypeNameAsync(resolved, ct);
-        }
+        await ApplyReferencesAsync(e, ct);
 
         // Upsert: find existing by SourceUrl + Start
         var existing = await db.Events
@@ -143,6 +86,28 @@ public class EventStore(AppDbContext db)
 
         await db.SaveChangesAsync(ct);
         return existing ?? e;
+    }
+
+    /// <summary>Обновляет событие по id (ручная правка из админки), а не по паре SourceUrl+Start.</summary>
+    public async Task<EventItem?> UpdateAsync(Guid id, EventPayload payload, CancellationToken ct = default)
+    {
+        var existing = await db.Events.FindAsync([id], ct);
+        if (existing is null) return null;
+
+        existing.Summary = payload.Summary;
+        existing.Description = payload.Description;
+        existing.Address = payload.Address;
+        existing.Start = payload.Start;
+        existing.End = payload.End;
+        existing.IsAllDay = payload.IsAllDay;
+        existing.SourceUrl = payload.SourceUrl;
+        existing.Category = payload.Category;
+        existing.Type = payload.Type;
+        existing.City = payload.City;
+
+        await ApplyReferencesAsync(existing, ct);
+        await db.SaveChangesAsync(ct);
+        return existing;
     }
 
     public async Task<bool> DeleteAsync(Guid id, CancellationToken ct = default)
@@ -243,81 +208,82 @@ public class EventStore(AppDbContext db)
         return true;
     }
 
-    // ── Slug resolution helpers ──
+    // ── Slug resolution ──
 
-    private async Task<string> ResolveCategorySlugAsync(string id, CancellationToken ct)
+    /// <summary>
+    /// Резолвит slug/название для Category, City и Type и заполняет денормализованные
+    /// описания. Справочники малы, поэтому каждый загружается одним запросом.
+    /// </summary>
+    private async Task ApplyReferencesAsync(EventItem e, CancellationToken ct)
     {
-        // Try exact slug match
-        var entity = await db.Categories.FindAsync([id], ct);
-        if (entity is not null) return entity.Slug;
+        if (!string.IsNullOrWhiteSpace(e.Category))
+        {
+            var lookup = await LoadLookupAsync(db.Categories, ct);
+            e.Category = lookup.ResolveSlug(e.Category);
+            e.CategoryDescription = lookup.NameFor(e.Category);
+        }
+        else
+        {
+            e.CategoryDescription = "";
+        }
 
-        // Try name match
-        entity = await db.Categories.FirstOrDefaultAsync(c => c.Name == id, ct);
-        return entity is not null
-            ? entity.Slug
-            : id.ToLowerInvariant().Replace(' ', '-');
+        if (!string.IsNullOrWhiteSpace(e.City))
+        {
+            var lookup = await LoadLookupAsync(db.Cities, ct);
+            e.City = lookup.ResolveSlug(e.City);
+            e.CityDescription = lookup.NameFor(e.City);
+        }
+        else
+        {
+            e.CityDescription = "";
+        }
+
+        if (!string.IsNullOrWhiteSpace(e.Type))
+        {
+            var lookup = await LoadLookupAsync(db.Types, ct);
+            e.Type = lookup.ResolveSlug(e.Type);
+            e.TypeDescription = lookup.NameFor(e.Type);
+        }
+        else
+        {
+            e.TypeDescription = "";
+        }
     }
 
-    private async Task<List<string>> ResolveCategorySlugsAsync(string[] ids, CancellationToken ct)
+    private static async Task<List<string>> ResolveSlugsAsync<T>(
+        DbSet<T> set, string[] ids, CancellationToken ct) where T : class, ISlugEntity
     {
+        var lookup = await LoadLookupAsync(set, ct);
         List<string> result = [with(capacity: ids.Length)];
         foreach (var id in ids)
-            result.Add(await ResolveCategorySlugAsync(id, ct));
+            result.Add(lookup.ResolveSlug(id));
         return [.. result.Distinct()];
     }
 
-    private async Task<List<string>> ResolveTypeSlugsAsync(string[] ids, CancellationToken ct)
+    private static async Task<Lookup> LoadLookupAsync<T>(
+        DbSet<T> set, CancellationToken ct) where T : class, ISlugEntity
     {
-        List<string> result = [with(capacity: ids.Length)];
-        foreach (var id in ids)
-            result.Add(await ResolveTypeSlugAsync(id, ct));
-        return result.Distinct().ToList();
+        var rows = await set.AsNoTracking().ToListAsync(ct);
+        var slugs = new Dictionary<string, string>(StringComparer.Ordinal);
+        var names = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var row in rows)
+        {
+            slugs[row.Slug] = row.Slug;
+            slugs.TryAdd(row.Name, row.Slug);
+            names[row.Slug] = row.Name;
+        }
+
+        return new Lookup(slugs, names);
     }
 
-    private async Task<string> ResolveCitySlugAsync(string id, CancellationToken ct)
+    private sealed record Lookup(
+        Dictionary<string, string> Slugs,
+        Dictionary<string, string> NamesBySlug)
     {
-        var entity = await db.Cities.FindAsync([id], ct);
-        if (entity is not null) return entity.Slug;
+        public string ResolveSlug(string id)
+            => Slugs.TryGetValue(id, out var slug) ? slug : id.ToLowerInvariant().Replace(' ', '-');
 
-        entity = await db.Cities.FirstOrDefaultAsync(c => c.Name == id, ct);
-        return entity is not null
-            ? entity.Slug
-            : id.ToLowerInvariant().Replace(' ', '-');
-    }
-
-    private async Task<List<string>> ResolveCitySlugsAsync(string[] ids, CancellationToken ct)
-    {
-        List<string> result = [with(capacity: ids.Length)];
-        foreach (var id in ids)
-            result.Add(await ResolveCitySlugAsync(id, ct));
-        return [.. result.Distinct()];
-    }
-
-    private async Task<string> GetCategoryNameAsync(string slug, CancellationToken ct)
-    {
-        var entity = await db.Categories.FindAsync([slug], ct);
-        return entity?.Name ?? slug;
-    }
-
-    private async Task<string> GetCityNameAsync(string slug, CancellationToken ct)
-    {
-        var entity = await db.Cities.FindAsync([slug], ct);
-        return entity?.Name ?? slug;
-    }
-
-    private async Task<string> ResolveTypeSlugAsync(string id, CancellationToken ct)
-    {
-        var entity = await db.Types.FindAsync([id], ct);
-        if (entity is not null) return entity.Slug;
-        entity = await db.Types.FirstOrDefaultAsync(t => t.Name == id, ct);
-        return entity is not null
-            ? entity.Slug
-            : id.ToLowerInvariant().Replace(' ', '-');
-    }
-
-    private async Task<string> GetTypeNameAsync(string slug, CancellationToken ct)
-    {
-        var entity = await db.Types.FindAsync([slug], ct);
-        return entity?.Name ?? slug;
+        public string NameFor(string slug)
+            => NamesBySlug.GetValueOrDefault(slug, slug);
     }
 }

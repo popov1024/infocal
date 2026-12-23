@@ -9,7 +9,11 @@ namespace Infocal.Scraper.Services;
 /// Defaults to DeepSeek Vision (deepseek-flash), but works with any
 /// OpenAI-compatible endpoint (OpenAI, DeepSeek, etc.).
 /// </summary>
-public class VisionService(HttpClient http, IConfiguration config, ILogger<VisionService> logger)
+public class VisionService(
+    HttpClient http,
+    IHttpClientFactory httpFactory,
+    IConfiguration config,
+    ILogger<VisionService> logger)
 {
     private readonly string _token = config["Vision:ApiKey"] ?? throw new InvalidOperationException("Vision:ApiKey not configured");
     private readonly string _model = config["Vision:Model"] ?? "deepseek-flash";
@@ -31,8 +35,7 @@ public class VisionService(HttpClient http, IConfiguration config, ILogger<Visio
         byte[] imageBytes;
         try
         {
-            using var imgClient = new HttpClient();
-            imgClient.Timeout = TimeSpan.FromSeconds(15);
+            var imgClient = httpFactory.CreateClient("VkImages");
             imageBytes = await imgClient.GetByteArrayAsync(imageUrl, ct);
         }
         catch (Exception ex)

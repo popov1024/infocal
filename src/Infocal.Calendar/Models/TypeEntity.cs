@@ -4,7 +4,7 @@
 /// Event type (subcategory) reference entity. Slug is the primary key.
 /// E.g. "wow-quiz" → "ВАУ КВИЗ", "ice-palace" → "Ледовый дворец"
 /// </summary>
-public class TypeEntity
+public class TypeEntity : ISlugEntity
 {
     public string Slug { get; init; } = "";
 

@@ -3,7 +3,6 @@ var connectionString = builder.Configuration.GetConnectionString("Default") ?? "
 
 builder.Services.AddDbContext<AppDbContext>(opts => opts.UseSqlite(connectionString));
 builder.Services.AddScoped<EventStore>();
-builder.Services.AddSingleton<CalendarService>();
 
 var app = builder.Build();
 
@@ -12,7 +11,8 @@ var apiKey = builder.Configuration["INFOCAL_API_KEY"] ?? "dev-key-change-me";
 using (var scope = app.Services.CreateScope())
 {
     var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-    await DbSeed.InitializeAsync(db);
+    var seedLogger = scope.ServiceProvider.GetRequiredService<ILogger<Program>>();
+    await DbSeed.InitializeAsync(db, seedLogger);
 }
 
 Endpoints.Map(app, apiKey);

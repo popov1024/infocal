@@ -97,7 +97,7 @@ public class GomelMassSkatingScraperService(HttpClient http, ILogger<GomelMassSk
             {
                 try
                 {
-                    var date = new DateTime(year, month, day, 0, 0, 0, DateTimeKind.Utc);
+                    var date = new DateTime(year, month, day, 0, 0, 0, DateTimeKind.Unspecified);
                     events.Add(new GomelEvent
                     {
                         Title = "Массовое катание",

@@ -201,14 +201,12 @@ public class SmuziQuizScraperService(
             }
 
             // Месяц пошёл назад — значит, карточки перешли на следующий год
-            if (month.Value < previousMonth)
-                anchorYear++;
-            previousMonth = month.Value;
+            var year = DateParser.AdvanceYear(month.Value, ref previousMonth, ref anchorYear);
 
             DateTime start;
             try
             {
-                start = new DateTime(anchorYear, month.Value, day, hour, minute, 0, DateTimeKind.Unspecified);
+                start = new DateTime(year, month.Value, day, hour, minute, 0, DateTimeKind.Unspecified);
             }
             catch (ArgumentOutOfRangeException)
             {
