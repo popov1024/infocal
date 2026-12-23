@@ -4,7 +4,7 @@ using Infocal.Calendar.Models;
 
 namespace Infocal.Calendar.Services;
 
-public class CalendarService
+public static class CalendarService
 {
     public static string GenerateIcs(
         IReadOnlyList<EventItem> events,

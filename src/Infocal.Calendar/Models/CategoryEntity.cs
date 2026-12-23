@@ -3,7 +3,7 @@
 /// <summary>
 /// Category reference entity. Slug is the primary key.
 /// </summary>
-public class CategoryEntity
+public class CategoryEntity : ISlugEntity
 {
     public string Slug { get; init; } = "";
     public string Name { get; set; } = "";

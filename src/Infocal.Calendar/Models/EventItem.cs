@@ -27,11 +27,11 @@ public class EventItem
 
     public string CityDescription { get; set; } = "";
 
-    public DateTime Start { get; init; }
+    public DateTime Start { get; set; }
 
     public DateTime End { get; set; }
 
     public bool IsAllDay { get; set; }
 
-    public string? SourceUrl { get; init; }
+    public string? SourceUrl { get; set; }
 }

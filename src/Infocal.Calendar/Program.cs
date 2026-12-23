@@ -3,7 +3,6 @@ var connectionString = builder.Configuration.GetConnectionString("Default") ?? "
 
 builder.Services.AddDbContext<AppDbContext>(opts => opts.UseSqlite(connectionString));
 builder.Services.AddScoped<EventStore>();
-builder.Services.AddSingleton<CalendarService>();
 
 var app = builder.Build();
 
