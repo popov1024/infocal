@@ -39,15 +39,18 @@ public static class CalendarService
                 desc += ev.SourceUrl;
             }
 
+            var location = string.IsNullOrEmpty(ev.CityDescription)
+                ? null
+                : !string.IsNullOrEmpty(ev.Address)
+                    ? $"{ev.CityDescription}, {ev.Address}"
+                    : ev.CityDescription;
+
             var calEvent = new Ical.Net.CalendarComponents.CalendarEvent
             {
                 Uid = ev.Id.ToString(),
                 Summary = ev.Summary,
                 Description = desc.Length > 0 ? desc : null,
-                Location = !string.IsNullOrEmpty(ev.CityDescription)
-                    && !string.IsNullOrEmpty(ev.Address)
-                    ? $"{ev.CityDescription}, {ev.Address}"
-                    : ev.CityDescription,
+                Location = location,
                 DtStamp = new CalDateTime(DateTime.UtcNow)
             };
 

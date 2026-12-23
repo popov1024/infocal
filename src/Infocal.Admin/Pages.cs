@@ -116,7 +116,7 @@ public static class Pages
             sb.AppendLine($"<td>{Html.Encode(c.Name)}</td>");
             sb.AppendLine($"<td>{Attr(c.Icon)}</td>");
             sb.AppendLine($"<td><span style='display:inline-block;width:20px;height:20px;border-radius:50%;background:{Attr(c.Color)};vertical-align:middle;'></span> {Attr(c.Color)}</td>");
-            sb.AppendLine($"<td class='actions'><form method='post' action='/categories/{Uri.EscapeDataString(c.Slug)}/delete' style='display:inline' onsubmit='return confirm(\"Удалить {Attr(c.Name)}?\")'><button class='btn-sm btn-del'>🗑️</button></form></td>");
+            sb.AppendLine($"<td class='actions'><form method='post' action='/categories/{Uri.EscapeDataString(c.Slug)}/delete' style='display:inline' onsubmit='return confirm(\"Удалить?\")'><button class='btn-sm btn-del'>🗑️</button></form></td>");
             sb.AppendLine("</tr>");
         }
         sb.AppendLine("</table>");
@@ -146,7 +146,7 @@ public static class Pages
             sb.AppendLine("<tr>");
             sb.AppendLine($"<td>{Html.Encode(c.Slug)}</td>");
             sb.AppendLine($"<td>{Html.Encode(c.Name)}</td>");
-            sb.AppendLine($"<td class='actions'><form method='post' action='/cities/{Uri.EscapeDataString(c.Slug)}/delete' style='display:inline' onsubmit='return confirm(\"Удалить {Attr(c.Name)}?\")'><button class='btn-sm btn-del'>🗑️</button></form></td>");
+            sb.AppendLine($"<td class='actions'><form method='post' action='/cities/{Uri.EscapeDataString(c.Slug)}/delete' style='display:inline' onsubmit='return confirm(\"Удалить?\")'><button class='btn-sm btn-del'>🗑️</button></form></td>");
             sb.AppendLine("</tr>");
         }
         sb.AppendLine("</table>");
@@ -176,7 +176,7 @@ public static class Pages
             sb.AppendLine($"<td>{Html.Encode(t.Slug)}</td>");
             sb.AppendLine($"<td>{Html.Encode(t.Name)}</td>");
             sb.AppendLine($"<td>{Html.Encode(catName)}</td>");
-            sb.AppendLine($"<td class='actions'><form method='post' action='/types/{Uri.EscapeDataString(t.Slug)}/delete' style='display:inline' onsubmit='return confirm(\"Удалить {Attr(t.Name)}?\")'><button class='btn-sm btn-del'>🗑️</button></form></td>");
+            sb.AppendLine($"<td class='actions'><form method='post' action='/types/{Uri.EscapeDataString(t.Slug)}/delete' style='display:inline' onsubmit='return confirm(\"Удалить?\")'><button class='btn-sm btn-del'>🗑️</button></form></td>");
             sb.AppendLine("</tr>");
         }
         sb.AppendLine("</table>");

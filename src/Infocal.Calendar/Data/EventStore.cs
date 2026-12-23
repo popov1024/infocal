@@ -222,6 +222,10 @@ public class EventStore(AppDbContext db)
             e.Category = lookup.ResolveSlug(e.Category);
             e.CategoryDescription = lookup.NameFor(e.Category);
         }
+        else
+        {
+            e.CategoryDescription = "";
+        }
 
         if (!string.IsNullOrWhiteSpace(e.City))
         {
@@ -229,12 +233,20 @@ public class EventStore(AppDbContext db)
             e.City = lookup.ResolveSlug(e.City);
             e.CityDescription = lookup.NameFor(e.City);
         }
+        else
+        {
+            e.CityDescription = "";
+        }
 
         if (!string.IsNullOrWhiteSpace(e.Type))
         {
             var lookup = await LoadLookupAsync(db.Types, ct);
             e.Type = lookup.ResolveSlug(e.Type);
             e.TypeDescription = lookup.NameFor(e.Type);
+        }
+        else
+        {
+            e.TypeDescription = "";
         }
     }
 
