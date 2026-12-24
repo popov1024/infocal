@@ -1,5 +1,6 @@
 services:
   calendar:
+    image: ghcr.io/popov1024/infocal/calendar:latest
     build:
       context: .
       dockerfile: src/Infocal.Calendar/Dockerfile
@@ -12,6 +13,7 @@ services:
       start_period: 15s
 
   scraper:
+    image: ghcr.io/popov1024/infocal/scraper:latest
     build:
       context: .
       dockerfile: src/Infocal.Scraper/Dockerfile
@@ -21,6 +23,7 @@ services:
         condition: service_healthy
 
   admin:
+    image: ghcr.io/popov1024/infocal/admin:latest
     build:
       context: .
       dockerfile: src/Infocal.Admin/Dockerfile
