@@ -5,3 +5,4 @@
 **/.idea
 *.db
 last_scrape.txt
+.secret

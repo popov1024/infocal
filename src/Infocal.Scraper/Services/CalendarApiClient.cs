@@ -8,6 +8,42 @@ namespace Infocal.Scraper.Services;
 /// </summary>
 public sealed class CalendarApiClient(HttpClient http, ILogger<CalendarApiClient> logger)
 {
+    /// <summary>
+    /// Ждёт готовности Calendar по /health с шагом 2 секунды.
+    /// false — не дождались за отведённое время.
+    /// </summary>
+    public async Task<bool> WaitUntilReadyAsync(TimeSpan timeout, CancellationToken ct = default)
+    {
+        var deadline = DateTime.UtcNow + timeout;
+        var attempt = 0;
+
+        while (true)
+        {
+            attempt++;
+            try
+            {
+                using var resp = await http.GetAsync("/health", ct);
+                if (resp.IsSuccessStatusCode)
+                {
+                    logger.LogInformation("Calendar готов (попытка {Attempt})", attempt);
+                    return true;
+                }
+
+                logger.LogDebug("Calendar ещё не готов (попытка {Attempt}): HTTP {Status}",
+                    attempt, (int)resp.StatusCode);
+            }
+            catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or IOException)
+            {
+                logger.LogDebug(ex, "Calendar ещё не готов (попытка {Attempt})", attempt);
+            }
+
+            if (DateTime.UtcNow >= deadline)
+                return false;
+
+            await Task.Delay(TimeSpan.FromSeconds(2), ct);
+        }
+    }
+
     public async Task<bool> UpsertAsync(EventPayload payload, CancellationToken ct = default)
     {
         try

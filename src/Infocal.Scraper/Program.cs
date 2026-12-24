@@ -145,10 +145,27 @@ logger.LogInformation("🚀 Infocal.Scraper Worker запущен");
 logger.LogInformation("   🔄 Агрессивный режим: {Cron}", config["ScrapeSchedule:AggressiveCron"]);
 logger.LogInformation("   💤 Обычный режим:     {Cron}", config["ScrapeSchedule:LazyCron"]);
 
-// ── Первый запуск сразу при старте ──
-var schedulerFactory = host.Services.GetRequiredService<ISchedulerFactory>();
-var scheduler = await schedulerFactory.GetScheduler();
-foreach (var jobKey in allJobKeys.Where(JobEnabled))
-    await scheduler.TriggerJob(new JobKey(jobKey));
+// ── Первый запуск сразу при старте, только после готовности Calendar ──
+if (allJobKeys.Any(JobEnabled))
+{
+    var timeoutSeconds = int.TryParse(config["CalendarApi:StartupTimeoutSeconds"], out var parsed)
+        ? parsed
+        : 60;
+    var calendarApi = host.Services.GetRequiredService<CalendarApiClient>();
+
+    if (await calendarApi.WaitUntilReadyAsync(TimeSpan.FromSeconds(timeoutSeconds)))
+    {
+        var schedulerFactory = host.Services.GetRequiredService<ISchedulerFactory>();
+        var scheduler = await schedulerFactory.GetScheduler();
+        foreach (var jobKey in allJobKeys.Where(JobEnabled))
+            await scheduler.TriggerJob(new JobKey(jobKey));
+    }
+    else
+    {
+        logger.LogWarning(
+            "⚠️ Calendar не готов за {Timeout} с — стартовые триггеры пропущены, джобы сработают по расписанию",
+            timeoutSeconds);
+    }
+}
 
 await host.RunAsync();

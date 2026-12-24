@@ -42,6 +42,7 @@ GET /                              HTML-страница со ссылками �
 GET /calendar.ics                  все события
 GET /calendar/{**rest}.ics         фильтры путём: city/…, category/…, type/…, комбинации
 GET  /events?category=&city=&type= JSON выборка
+GET  /health                      healthcheck (проверяет доступность БД)
 POST /events                       требует X-Api-Key
 DELETE /events/by-source?sourceUrl= требует X-Api-Key
 ```

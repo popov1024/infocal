@@ -6,6 +6,12 @@ public static class Endpoints
 {
     public static void Map(WebApplication app, string apiKey)
     {
+        // ── Health ──
+        app.MapGet("/health", async (AppDbContext db, CancellationToken ct) =>
+            await db.Database.CanConnectAsync(ct)
+                ? Results.Ok(new { status = "ok" })
+                : Results.Problem(statusCode: StatusCodes.Status503ServiceUnavailable));
+
         // ── Home page ──
         app.MapGet("/", async (HttpContext ctx, EventStore store, CancellationToken ct) =>
         {
