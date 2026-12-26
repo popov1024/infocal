@@ -52,22 +52,37 @@ cd "$RUNNER_DIR"
   --unattended \
   --replace
 
+CAN_SUDO=0
+if sudo -n true 2>/dev/null; then
+  CAN_SUDO=1
+fi
+
 # Проверка доступа к Docker от имени пользователя runner'а (Linux)
 NEED_RELOGIN=0
 if [ "$OS" = "linux" ] && ! docker info >/dev/null 2>&1; then
-  echo "→ Нет доступа к Docker без sudo, добавляю $USER в группу docker..."
-  sudo usermod -aG docker "$USER"
-  NEED_RELOGIN=1
+  if [ "$CAN_SUDO" = "1" ]; then
+    echo "→ Нет доступа к Docker без sudo, добавляю $USER в группу docker..."
+    sudo usermod -aG docker "$USER"
+    NEED_RELOGIN=1
+  else
+    echo "! Нет доступа к Docker без sudo. Попросите администратора:"
+    echo "    sudo usermod -aG docker $USER"
+  fi
 fi
 
-echo "→ Устанавливаю и запускаю сервис..."
-sudo ./svc.sh install "$USER"
-sudo ./svc.sh start
-
-if [ "$NEED_RELOGIN" = "1" ]; then
-  echo "! Пользователь добавлен в группу docker. Чтобы сервис подхватил группу:"
-  echo "    newgrp docker   # или перелогиньтесь"
-  echo "    sudo $RUNNER_DIR/svc.sh restart"
+if [ "$CAN_SUDO" = "1" ]; then
+  echo "→ Устанавливаю и запускаю сервис..."
+  sudo ./svc.sh install "$USER"
+  sudo ./svc.sh start
+  if [ "$NEED_RELOGIN" = "1" ]; then
+    echo "! Пользователь добавлен в группу docker. Чтобы сервис подхватил группу:"
+    echo "    newgrp docker   # или перелогиньтесь"
+    echo "    sudo $RUNNER_DIR/svc.sh restart"
+  fi
+else
+  echo "→ Нет прав на sudo. Установите и запустите сервис от администратора:"
+  echo "    sudo $RUNNER_DIR/svc.sh install $USER"
+  echo "    sudo $RUNNER_DIR/svc.sh start"
 fi
 
 echo "Готово. Runner «${RUNNER_NAME}» с меткой «${RUNNER_LABELS}» появится в списке:"
