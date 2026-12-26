@@ -126,23 +126,51 @@ ghcr.io/popov1024/infocal/admin
 
 ## Деплой на сервер
 
-Сервер скачивает готовые образы, ничего не собирая:
+Деплой автоматизирован через **self-hosted runner** на домашнем сервере: после сборки и
+пуша образов в GHCR job `deploy` выполняется уже на сервере, обновляет репозиторий в
+`/opt/infocal` и перезапускает сервисы. Входящие порты и SSH не нужны — runner сам ходит
+в GitHub по HTTPS.
+
+### Настройка runner'а (один раз)
+
+На сервере из каталога проекта:
 
 ```bash
-# один раз — если пакеты GHCR приватные
-echo <PAT с read:packages> | docker login ghcr.io -u popov1024 --password-stdin
-
-git pull
-docker compose pull
-docker compose up -d --no-build
-
-# с Traefik
-docker compose -f docker-compose.yml -f docker-compose.override.yml \
-  -f docker-compose.traefik.yml up -d --no-build
+# токен регистрации: GitHub → Settings → Actions → Runners → New self-hosted runner
+./scripts/setup-runner.sh <REGISTRATION_TOKEN>
 ```
 
-`.secret` подключается как `env_file` и в git не попадает. Для фиксированной версии замените
-`latest` на `sha-<коммит>` (или используйте отдельный production override).
+Скрипт скачивает runner нужной версии под ОС/архитектуру, регистрирует его с меткой
+`infocal-deploy`, ставит системный сервис и при необходимости добавляет пользователя в
+группу `docker`.
+
+Требования: пользователь runner'а — владелец `/opt/infocal` (или репозиторий доступен ему
+по SSH/HTTPS для `git fetch`) и имеет доступ к Docker без sudo.
+
+### Что делает deploy
+
+Job `deploy` (ветка `master`, ручной запуск) выполняет в `/opt/infocal`:
+
+```bash
+git fetch origin master && git reset --hard origin/master
+docker compose -f docker-compose.yml -f docker-compose.traefik.yml \
+  -f docker-compose.override.yml pull
+docker compose -f docker-compose.yml -f docker-compose.traefik.yml \
+  -f docker-compose.override.yml up -d --no-build
+```
+
+`.secret` подключается как `env_file` и в git не попадает. На PR деплой не запускается.
+
+### Вручную
+
+```bash
+git pull && docker compose -f docker-compose.yml -f docker-compose.traefik.yml \
+  -f docker-compose.override.yml pull
+sudo docker compose -f docker-compose.yml -f docker-compose.traefik.yml \
+  -f docker-compose.override.yml up -d --no-build
+```
+
+Для фиксированной версии замените `latest` на `sha-<коммит>`.
 
 ## Разработка
 
