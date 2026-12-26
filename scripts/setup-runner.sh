@@ -5,6 +5,12 @@
 #        (или: gh api -X POST repos/popov1024/infocal/actions/runners/registration-token --jq .token)
 set -euo pipefail
 
+if [ "${EUID}" -eq 0 ]; then
+  echo "Не запускайте скрипт через sudo: config.sh отказывается работать от root." >&2
+  echo "Запустите от обычного пользователя: ./scripts/setup-runner.sh <TOKEN>" >&2
+  exit 1
+fi
+
 TOKEN="${1:?Укажите registration token}"
 REPO_URL="${REPO_URL:-https://github.com/popov1024/infocal}"
 RUNNER_NAME="${RUNNER_NAME:-infocal-server}"
@@ -46,15 +52,21 @@ cd "$RUNNER_DIR"
   --unattended \
   --replace
 
-echo "→ Устанавливаю и запускаю сервис..."
-./svc.sh install "$USER"
-sudo ./svc.sh start
-
 # Проверка доступа к Docker от имени пользователя runner'а (Linux)
+NEED_RELOGIN=0
 if [ "$OS" = "linux" ] && ! docker info >/dev/null 2>&1; then
   echo "→ Нет доступа к Docker без sudo, добавляю $USER в группу docker..."
   sudo usermod -aG docker "$USER"
-  echo "! Перелогиньтесь (или выполните 'newgrp docker') и перезапустите сервис:"
+  NEED_RELOGIN=1
+fi
+
+echo "→ Устанавливаю и запускаю сервис..."
+sudo ./svc.sh install "$USER"
+sudo ./svc.sh start
+
+if [ "$NEED_RELOGIN" = "1" ]; then
+  echo "! Пользователь добавлен в группу docker. Чтобы сервис подхватил группу:"
+  echo "    newgrp docker   # или перелогиньтесь"
   echo "    sudo $RUNNER_DIR/svc.sh restart"
 fi
 
